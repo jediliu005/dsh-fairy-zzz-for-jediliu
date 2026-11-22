@@ -1768,12 +1768,23 @@ button.fz3-skip:active,button.fz3-skip2:active{transform:translateX(-50%) transl
 
     function FairySkin() {
       const [phase, setPhase] = useState('greet')
-      /* 开机文字：优先用与语音同源的当日台词，取不到才回落内置按时段文案 */
+      /* 开机文字：优先用与语音同源的当日台词，取不到才回落内置按时段文案。
+         当天台词可能正由宿主在开机后生成，所以空结果要重试几次。 */
       const [greetText, setGreetText] = useState('')
       useEffect(() => {
         let alive = true
-        fetchGreetText().then((text) => { if (alive && text) setGreetText(text) })
-        return () => { alive = false }
+        let tries = 0
+        let timer = null
+        const pull = () => {
+          fetchGreetText().then((text) => {
+            if (!alive) return
+            if (text) { setGreetText(text); return }
+            tries += 1
+            if (tries < 8) timer = setTimeout(pull, 7000)
+          })
+        }
+        pull()
+        return () => { alive = false; if (timer) clearTimeout(timer) }
       }, [])
 
       /* 运行态情绪：宿主 /dsh-fairy-zzz-for-jediliu/mood 轮询（idle / thinking / working / done） */

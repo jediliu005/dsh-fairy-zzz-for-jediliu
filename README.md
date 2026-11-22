@@ -130,7 +130,17 @@ dsh plugin --profile desktop add "link:/path/to/dsh-fairy-zzz-for-jediliu"
 - 语音合成在本机完成，音频只落在插件目录的 `cache/` 与 `greet-gen/`。
 - 仓库内**不含**任何机器相关路径、账号信息或预生成音频。
 
-## 七、致谢与许可
+## 七、更新记录
+
+### 1.0.3 — 2026-11-22
+
+- 开机问候不再涉及日期：提示词禁止出现日期/星期/月份/年份/钟点，并把「今天是 X」换成「可能隔一天才播，别写时间」。
+- 只播当天目录：`resolveGreetFile` / `resolveGreetText` 只认 `greet-gen/<今天>/`，昨天的台词不会再顶到今天（宁可不播，也不播错）。
+- 当天缺台词时开机就补：`runGreetCheck` 改为「今天没有 texts.json 就生成」，不再死等 17 点。
+- `fitGreetLine` 增加兜底清洗：模型仍写出日期样式时，落库前删掉日期/星期片段。
+- 客户端拿不到台词时最多重试 8 次（每次 7 秒），覆盖宿主刚启动还在生成的情况。
+
+## 八、致谢与许可
 
 - 上游：[AssassinVIX/fairy-zzz-plugin](https://github.com/AssassinVIX/fairy-zzz-plugin)（MIT）
 - 眼徽几何与动效：Fairy-DSH（Apache-2.0，见 `NOTICE-fairy-dsh.md`）

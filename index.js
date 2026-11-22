@@ -530,8 +530,9 @@ function cleanText(raw) {
 }
 
 /* ------------------------------------------------------------------ *
- * 动态问候：每天 17:00 生成 5 段「今日台词」并合成语音。
- * 生成失败或缺文件时，读取 date 之前最近的可用文件；再没有就让前端回落内置语音。
+ * 动态问候：每天生成 5 段「今日台词」并合成语音；当天缺台词时开机就补。
+ * 只播当天这一份：昨天的台词可能写着昨天的日期，宁可不播也不播错。
+ * 当天没有就返回 null，让前端回落内置语音。
  * ------------------------------------------------------------------ */
 const GREET_DIR = join(HERE, 'greet-gen')
 const GREET_SLOTS = ['morning', 'noon', 'afternoon', 'evening', 'night']
@@ -558,45 +559,35 @@ function readGreetTexts(stamp) {
   }
 }
 
-/* 返回该 slot 可用的语音文件：先今天，再往前找最近的 */
+/* 返回该 slot 可用的语音文件：只认今天这一份，避免把昨天的台词连同日期播出来 */
 function resolveGreetFile(slot) {
   if (!GREET_SLOTS.includes(slot)) return null
-  let stamps = []
-  try {
-    stamps = readdirSync(GREET_DIR, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name)
-      .sort()
-      .reverse()
-  } catch {
-    return null
-  }
-  for (const stamp of stamps) {
-    const file = join(greetDayDir(stamp), `${slot}.wav`)
-    if (existsSync(file)) return { file, stamp }
-  }
-  return null
+  const stamp = todayStamp()
+  const file = join(greetDayDir(stamp), `${slot}.wav`)
+  return existsSync(file) ? { file, stamp } : null
 }
 
-/* 返回该 slot 的当日台词（与语音同源，供开机文字使用） */
+/* 返回该 slot 的当日台词（与语音同源，供开机文字使用）：同样只认今天 */
 function resolveGreetText(slot) {
   if (!GREET_SLOTS.includes(slot)) return null
-  let stamps = []
+  const stamp = todayStamp()
+  const data = readGreetTexts(stamp)
+  const line = data && data.texts && typeof data.texts[slot] === 'string' ? data.texts[slot].trim() : ''
+  return line ? { text: line, stamp } : null
+}
+
+/* 上一份有台词的日期，只用于「别和昨天重复」，不参与播放 */
+function previousGreetStamp() {
   try {
-    stamps = readdirSync(GREET_DIR, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
+    const stamps = readdirSync(GREET_DIR, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name !== todayStamp())
       .map((e) => e.name)
       .sort()
       .reverse()
+    return stamps.find((stamp) => existsSync(join(greetDayDir(stamp), 'morning.wav'))) || null
   } catch {
     return null
   }
-  for (const stamp of stamps) {
-    const data = readGreetTexts(stamp)
-    const line = data && data.texts && typeof data.texts[slot] === 'string' ? data.texts[slot].trim() : ''
-    if (line) return { text: line, stamp }
-  }
-  return null
 }
 
 async function generateGreetingTexts() {
@@ -605,8 +596,8 @@ async function generateGreetingTexts() {
   if (!apiKey) throw new Error('missing deepseek api key')
   const baseUrl = String(config.baseUrl || 'https://api.deepseek.com').replace(/\/$/, '')
   const model = String(config.model || 'deepseek-chat')
-  const yesterday = resolveGreetFile('morning')
-  const prev = yesterday ? readGreetTexts(yesterday.stamp) : null
+  const prevStamp = previousGreetStamp()
+  const prev = prevStamp ? readGreetTexts(prevStamp) : null
   const avoid = prev && prev.texts ? Object.values(prev.texts).join('；') : ''
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 30000)
@@ -628,13 +619,14 @@ async function generateGreetingTexts() {
                 '禁止评价主人的效率、进度、拖延、点击量、作息或身体；禁止拿情绪、睡眠、健康、钱开玩笑；禁止威胁（断电、换壁纸、扣额度之类）；禁止「主人真没用」这类句式。',
                 '',
                 '输出五个时段，每句 15 到 30 个汉字，一句话只做一件事：',
-                '· morning：温和的问候，带一个不带评判的小信息（今天几号或系统状态百分比皆可）。',
+                '· morning：温和的问候，带一个不带评判的小信息（系统状态百分比，或一件与日期无关的小事）。',
                 '· noon：提醒主人吃饭或歇一会儿，一句，不评价他上午干了什么。',
                 '· afternoon：轻幽默，可以自嘲或说点无害的小事，不拿主人开涮。',
                 '· evening：温和收尾，一句关心，不总结主人的表现。',
                 '· night：傲娇（仅此一句），自夸一句即可；不索要夸奖、不吃醋、不威胁。',
                 '',
                 '禁止：撒娇卖萌、女仆腔、讨好式夸奖、emoji、引号、英文、解释说明、以问句结尾。',
+                '禁止出现任何日期、星期、月份、年份或钟点——台词可能隔一天才播放，写死日期就会错。',
                 '五句互不重复，也不要和给定旧句重复。',
                 '',
                 '长度示范（照长度写，不要抄内容）：「早安，主人。今天的系统状态一切正常，Fairy 在。」「午后了，先去吃点东西，剩下的交给 Fairy。」',
@@ -643,7 +635,7 @@ async function generateGreetingTexts() {
           },
           {
             role: 'user',
-            content: `今天是 ${todayStamp()}。昨天用过这些句子，别重复：${avoid || '（无）'}`,
+            content: `台词会在开机时播放，可能隔一天才用上，所以不要提到日期、星期或时间。昨天用过这些句子，别重复：${avoid || '（无）'}`,
           },
         ],
         max_tokens: 300,
@@ -673,6 +665,17 @@ async function generateGreetingTexts() {
 function fitGreetLine(raw) {
   let s = String(raw || '').replace(/\s+/g, ' ').trim()
   s = s.replace(/^[\s"'「『]+/, '').replace(/[\s"'」』]+$/, '')
+  if (!s) return ''
+  /* 兜底：即使模型写了日期也剔掉——台词可能隔天才播，日期一出现就会说错。 */
+  s = s
+    .replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日?/g, '')
+    .replace(/\d{4}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2}/g, '')
+    .replace(/\d{1,2}\s*月\s*\d{1,2}\s*日/g, '')
+    .replace(/星期[一二三四五六日天]/g, '')
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  s = s.replace(/[，、；：,;:]+(?=[。！？])/g, '')
   if (!s) return ''
   const LIMIT = 30
   const chars = [...s]
@@ -874,9 +877,11 @@ export function apply(ctx) {
     }),
   )
 
-  /* 每天 17:00 之后生成当日台词与语音；已有当日文件则跳过 */
+  /* 每天 17:00 之后生成当日台词与语音；但当天还没有台词时立刻补一份，
+     否则早上开机只能播昨天那份（日期就是错的）。已有当日文件则跳过。 */
   const runGreetCheck = (force) => {
-    if (!force && new Date().getHours() < GREET_GEN_HOUR) return
+    const hasToday = existsSync(join(greetDayDir(todayStamp()), 'texts.json'))
+    if (!force && hasToday) return
     generateGreetingsOnce()
       .then((result) => {
         if (result !== 'already') {
