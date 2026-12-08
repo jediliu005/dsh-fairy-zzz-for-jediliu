@@ -143,7 +143,7 @@ window.__ModuleLoader__.load({
 
     /* ------------------------------------------------------------------ *
      * 声音状态 */
-    const voice = { enabled: readBool(VOICE_KEY, true), busy: false, speaking: false, error: '' }
+    const voice = { enabled: readBool(VOICE_KEY, false), busy: false, speaking: false, error: '' }
     const listeners = new Set()
     const emit = () => {
       for (const fn of [...listeners]) {
@@ -331,8 +331,11 @@ window.__ModuleLoader__.load({
       return tail ? tail + '。' : clipSpeech(chosen, SPEECH_SUMMARY_LIMIT)
     }
 
-    /* 点击朗读时：≤50 字直接读；>50 字请求服务端模型压成一句结论。 */
-    async function summarizeForSpeech(text) {
+    /* 点击朗读时：≤50 字直接读；>50 字请求服务端模型压成一句结论。
+     * 语音开关关闭时不请求模型（除非显式 force，用于开关刚打开的那一次）。 */
+    async function summarizeForSpeech(text, options = {}) {
+      const force = options.force === true
+      if (!force && !voice.enabled) return ''
       const source = String(text ?? '').trim()
       if (!source) return ''
       if (source.length <= SPEECH_FULL_LIMIT) return source
@@ -1145,6 +1148,8 @@ button.fz3-skip:active,button.fz3-skip2:active{transform:translateX(-50%) transl
 .fz3-voice:hover{color:#9ff0ff;background:rgba(87,232,255,.1);border-color:rgba(87,232,255,.35);box-shadow:0 0 16px -6px rgba(87,232,255,.9)}
 .fz3-voice[data-state="busy"]{color:var(--fz3-amber);animation:fz3-blink 1.1s steps(2) infinite}
 .fz3-voice[data-state="play"]{color:var(--fz3-cyan);text-shadow:0 0 10px var(--fz3-cyan)}
+.fz3-voice[data-on="0"]{color:rgba(148,168,186,.72);border-color:rgba(120,140,160,.28)}
+.fz3-voice[data-on="0"]:hover{color:rgba(200,220,236,.9)}
 
 /* ———————————————————— */
 .fz3-frame{position:fixed;inset:0;pointer-events:none;z-index:3;border-radius:16px;
@@ -1701,22 +1706,28 @@ button.fz3-skip:active,button.fz3-skip2:active{transform:translateX(-50%) transl
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [])
 
-      const onClick = useCallback(async () => {
-        if (state.busy || state.speaking) {
-          stopSpeech()
-          return
-        }
-        const raw = readLatestReplyText() || messageText || readMessageText(ref.current, messageId)
+      const readNow = useCallback(async (raw) => {
         if (!raw) return
         patchVoice({ busy: true, error: '' })
         try {
-          const speech = await summarizeForSpeech(raw)
+          const speech = await summarizeForSpeech(raw, { force: true })
           patchVoice({ busy: false })
-          await speakText(speech, { force: true, skipCondense: true })
+          if (speech) await speakText(speech, { force: true, skipCondense: true })
         } catch (cause) {
           patchVoice({ busy: false, error: String(cause?.message || cause) })
         }
-      }, [state.busy, state.speaking, messageText])
+      }, [])
+
+      const onClick = useCallback(() => {
+        const next = !state.enabled
+        if (!next) stopSpeech()
+        patchVoice({ enabled: next })
+        writeStored(VOICE_KEY, next)
+        if (next) {
+          const raw = readLatestReplyText() || messageText || readMessageText(ref.current, messageId)
+          readNow(raw)
+        }
+      }, [state.enabled, messageText, messageId, readNow])
 
       return h(
         'button',
@@ -1725,16 +1736,19 @@ button.fz3-skip:active,button.fz3-skip2:active{transform:translateX(-50%) transl
           type: 'button',
           className: 'fz3-voice',
           'data-state': mode,
-          title: mode === 'busy' ? 'Fairy 正在组织声带…' : '让 Fairy 念出来',
-          'aria-label': 'Fairy 朗读',
+          'data-on': state.enabled ? '1' : '0',
+          'aria-pressed': !!state.enabled,
+          title: state.enabled ? '语音朗读：开（点击关闭）' : '语音朗读：关（点击打开）',
+          'aria-label': state.enabled ? '语音朗读已开启' : '语音朗读已关闭',
           onClick,
         },
         h(
           'svg',
           { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' },
           h('path', { d: 'M4 9.5v5a1 1 0 0 0 1 1h2.6l3.6 3.1a1 1 0 0 0 1.7-.8V6.2a1 1 0 0 0-1.7-.8L7.6 8.5H5a1 1 0 0 0-1 1Z' }),
-          h('path', { d: 'M16 8.6a4.6 4.6 0 0 1 0 6.8' }),
-          h('path', { d: 'M18.8 6a8 8 0 0 1 0 12' }),
+          state.enabled
+            ? h('path', { d: 'M16 8.6a4.6 4.6 0 0 1 0 6.8M18.8 6a8 8 0 0 1 0 12' })
+            : h('path', { d: 'M16.4 9.4l5 5.2M21.4 9.4l-5 5.2' }),
         ),
       )
     }
@@ -1982,7 +1996,7 @@ button.fz3-skip:active,button.fz3-skip2:active{transform:translateX(-50%) transl
                 className: 'fz3-core',
                 'data-phase': phase,
                 title: phase === 'dock'
-                  ? (voiceState.busy || voiceState.speaking ? 'Fairy · 点击停止朗读，上下拖动可移动' : 'Fairy · 上下拖动可移动')
+                  ? (voiceState.busy || voiceState.speaking ? 'Fairy · 点击停止朗读，上下拖动可移动' : 'Fairy · 点击朗读最后一条，上下拖动可移动')
                   : undefined,
                 onPointerDown: (event) => {
                   if (phase !== 'dock') return
@@ -2009,7 +2023,28 @@ button.fz3-skip:active,button.fz3-skip2:active{transform:translateX(-50%) transl
                   const up = () => {
                     cleanup()
                     try { writeStored(DOCK_DY_KEY, dockDragDy) } catch {}
-                    if (!moved && (voiceState.busy || voiceState.speaking)) stopSpeech()
+                    if (moved) return
+                    if (voiceState.busy || voiceState.speaking) {
+                      stopSpeech()
+                      return
+                    }
+                    /* 没在朗读：点一下开始读当前最后一条回复；开关关着就顺手打开 */
+                    if (!voiceState.enabled) {
+                      patchVoice({ enabled: true })
+                      writeStored(VOICE_KEY, true)
+                    }
+                    const raw = readLatestReplyText()
+                    if (!raw) return
+                    patchVoice({ busy: true, error: '' })
+                    summarizeForSpeech(raw, { force: true })
+                      .then((speech) => {
+                        patchVoice({ busy: false })
+                        if (speech) return speakText(speech, { force: true, skipCondense: true })
+                        return undefined
+                      })
+                      .catch((cause) => {
+                        patchVoice({ busy: false, error: String(cause?.message || cause) })
+                      })
                   }
                   const cancel = () => {
                     cleanup()
